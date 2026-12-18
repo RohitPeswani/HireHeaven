@@ -355,8 +355,8 @@ npm run dev
 | :---: | :---: |
 | ![Resume SWOT Assessment](screenshots/ResumeAnalyzer.jpg) | ![Career Path](screenshots/CarrerGuidance.jpg) |
 
-| Recruiter Dashboard | Job Posting Management |
-| :---: | :---: |
+| Recruiter Dashboard |
+| :---: |
 |![Job Posting Management](screenshots/JobListingManagement.jpg) |
 
 ---
