@@ -357,7 +357,7 @@ npm run dev
 
 | Recruiter Dashboard | Job Posting Management |
 | :---: | :---: |
-| ![Recruiter Dashboard](screenshots/RecruiterDashboard.jpg) | ![Job Posting Management](screenshots/JobListingManagement.jpg) |
+|![Job Posting Management](screenshots/JobListingManagement.jpg) |
 
 ---
 
@@ -376,4 +376,3 @@ Contributions are welcome! Please follow these steps to contribute:
 ## ✍️ Author
 
 * **Name** - [Rohit Peswani]
-* **Email** - [rohitpeswani28@gmail.com](mailto:rohitpeswani28@gmail.com)
