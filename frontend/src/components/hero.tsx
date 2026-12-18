@@ -43,7 +43,7 @@ export default function Hero() {
     }
     setLoading(true);
     try {
-      const response = await fetch(`${process.env.NEXT_PUBLIC_UTILS_SERVICE_URL || 'http://localhost:5001'}/api/utils/job-query-extract`, {
+      const response = await fetch(`${process.env.NEXT_PUBLIC_UTILS_SERVICE_URL || 'http://localhost:5001'}/api/utils/extract-job-filters`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json"

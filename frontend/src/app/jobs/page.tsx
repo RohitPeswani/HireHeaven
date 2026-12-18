@@ -1,13 +1,17 @@
 "use client";
 
 import React, { useEffect, useState, useCallback, useMemo, Suspense } from "react";
-import { useSearchParams } from "next/navigation";
+import { useSearchParams, useRouter } from "next/navigation";
+import Link from "next/link";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   FilterIcon,
   Search01Icon,
   Cancel01Icon,
-  HelpCircleIcon
+  HelpCircleIcon,
+  SparklesIcon,
+  InformationCircleIcon,
+  File01Icon
 } from "@hugeicons/core-free-icons";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -19,16 +23,34 @@ import { Job } from "@/types";
 import { toast } from "react-toastify";
 import { FilterSidebar } from "@/components/jobs/FilterSidebar";
 import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
+import {
+  Tooltip,
+  TooltipTrigger,
+  TooltipContent,
+  TooltipProvider
+} from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
 const JOB_API_BASE = process.env.NEXT_PUBLIC_JOB_SERVICE_URL || "http://localhost:5003";
+const UTILS_API_BASE = process.env.NEXT_PUBLIC_UTILS_SERVICE_URL || "http://localhost:5001";
 
 const JobsListingContent = () => {
+  const router = useRouter();
   const searchParams = useSearchParams();
+  const { user, token, isAuthenticated } = useSelector((state: RootState) => state.auth);
   const { applications } = useSelector((state: RootState) => state.applications);
 
   const [allJobs, setAllJobs] = useState<Job[]>([]);
   const [loading, setLoading] = useState(true);
+
+  // Recommendations States
+  const [isRecommendedMode, setIsRecommendedMode] = useState(false);
+  const [recommendedJobs, setRecommendedJobs] = useState<Job[]>([]);
+  const [recomLoading, setRecomLoading] = useState(false);
+  const [recomError, setRecomError] = useState<{
+    type: "no_resume" | "no_embedding" | "error";
+    message: string;
+  } | null>(null);
 
   // Filter States
   const [searchQuery, setSearchQuery] = useState(searchParams.get("title") || "");
@@ -69,10 +91,99 @@ const JobsListingContent = () => {
     fetchAllJobs();
   }, [fetchAllJobs]);
 
-  // Reset to page 1 whenever search query or filters change
+  // Reset to page 1 whenever search query, filters, or recommendation mode changes
   useEffect(() => {
     setPage(1);
-  }, [searchQuery, stateFilter, cityFilter, salaryFilter, jobTypesFilter, workModesFilter, datePostedFilter, sortByFilter]);
+  }, [searchQuery, stateFilter, cityFilter, salaryFilter, jobTypesFilter, workModesFilter, datePostedFilter, sortByFilter, isRecommendedMode]);
+
+  // Handle recommendation explore action
+  const handleExploreRecommendations = async () => {
+    // Prevent duplicate requests caused by repeated clicks
+    if (recomLoading) return;
+    console.log(UTILS_API_BASE);
+
+    if (!isAuthenticated || !user) {
+      toast.info("Please log in to view jobs recommended for you.");
+      router.push("/login");
+      return;
+    }
+
+    if (!user.resume) {
+      setIsRecommendedMode(true);
+      setRecommendedJobs([]);
+      setRecomError({
+        type: "no_resume",
+        message: "You haven't uploaded a resume yet. Upload your resume to unlock personalized AI job recommendations."
+      });
+      setPage(1);
+      return;
+    }
+
+    setRecomLoading(true);
+    setRecomError(null);
+    setIsRecommendedMode(true);
+    setPage(1);
+
+    try {
+      const response = await fetch(`${UTILS_API_BASE}/api/utils/job-matching`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+          
+        },
+        body: JSON.stringify({
+          userId: user.user_id,
+          limit: 10,
+          token: token || undefined
+        })
+      });
+
+      const data = await response.json();
+
+      if (!response.ok || !data.success) {
+        const message = data.message || "Failed to fetch recommendations";
+        if (response.status === 401) {
+          toast.error("Session expired. Please log in again.");
+          router.push("/login");
+          return;
+        }
+
+        if (
+          response.status === 404 ||
+          message.toLowerCase().includes("resume embedding") ||
+          message.toLowerCase().includes("no resume")
+        ) {
+          setRecomError({
+            type: "no_embedding",
+            message: "No resume embedding found for your profile. Please re-upload or update your resume on your profile page to generate AI matches."
+          });
+        } else {
+          setRecomError({
+            type: "error",
+            message
+          });
+        }
+        setRecommendedJobs([]);
+        return;
+      }
+
+      const jobs: Job[] = data.data?.jobs || data.jobs || [];
+      setRecommendedJobs(jobs);
+      if (jobs.length > 0) {
+        toast.success(`Found ${jobs.length} recommended jobs matched to your resume!`);
+      }
+    } catch (err: any) {
+      console.error("Recommendations fetch error:", err.message);
+      setRecomError({
+        type: "error",
+        message: err.message || "Unable to connect to the recommendation service. Please try again."
+      });
+      setRecommendedJobs([]);
+    } finally {
+      setRecomLoading(false);
+    }
+  };
 
   // Clear all filters handler
   const clearAllFilters = () => {
@@ -83,10 +194,13 @@ const JobsListingContent = () => {
     setJobTypesFilter([]);
     setWorkModesFilter([]);
     setDatePostedFilter("");
+    setIsRecommendedMode(false);
+    setRecomError(null);
   };
 
   const hasActiveFilters = useMemo(() => {
     return !!(
+      isRecommendedMode ||
       searchQuery ||
       stateFilter ||
       cityFilter ||
@@ -95,11 +209,11 @@ const JobsListingContent = () => {
       workModesFilter.length > 0 ||
       datePostedFilter
     );
-  }, [searchQuery, stateFilter, cityFilter, salaryFilter, jobTypesFilter, workModesFilter, datePostedFilter]);
+  }, [isRecommendedMode, searchQuery, stateFilter, cityFilter, salaryFilter, jobTypesFilter, workModesFilter, datePostedFilter]);
 
   // Clientside filtering, sorting, and pagination logic
   const filteredJobs = useMemo(() => {
-    let result = [...allJobs];
+    let result = isRecommendedMode ? [...recommendedJobs] : [...allJobs];
 
     // 1. Search Query (Global Search matching title, role, or company name)
     if (searchQuery) {
@@ -190,7 +304,7 @@ const JobsListingContent = () => {
     }
 
     return result;
-  }, [allJobs, searchQuery, stateFilter, cityFilter, salaryFilter, jobTypesFilter, workModesFilter, datePostedFilter, sortByFilter]);
+  }, [allJobs, recommendedJobs, isRecommendedMode, searchQuery, stateFilter, cityFilter, salaryFilter, jobTypesFilter, workModesFilter, datePostedFilter, sortByFilter]);
 
   // Paginated subset calculations
   const totalJobsCount = filteredJobs.length;
@@ -221,34 +335,155 @@ const JobsListingContent = () => {
         {/* Header Title Section */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="space-y-1">
-            <h1 className="text-4xl font-extrabold text-gray-900 dark:text-white leading-tight tracking-tight">
-              Explore <span className="text-red-500">Opportunities</span>
-            </h1>
+            <div className="flex items-center gap-3">
+              <h1 className="text-4xl font-extrabold text-gray-900 dark:text-white leading-tight tracking-tight">
+                {isRecommendedMode ? (
+                  <>
+                    Recommended <span className="text-teal-600 dark:text-teal-400">for You</span>
+                  </>
+                ) : (
+                  <>
+                    Explore <span className="text-red-500">Opportunities</span>
+                  </>
+                )}
+              </h1>
+              {isRecommendedMode && (
+                <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-teal-50 dark:bg-teal-950/30 text-teal-700 dark:text-teal-300 border border-teal-200/60 dark:border-teal-800/40">
+                  <HugeiconsIcon icon={SparklesIcon} size={13} />
+                  AI Matched
+                </span>
+              )}
+            </div>
             <p className="text-gray-550 dark:text-slate-400 font-semibold text-sm">
-              {totalJobsCount} {totalJobsCount === 1 ? "job" : "jobs"} match your current criteria
+              {isRecommendedMode
+                ? `${totalJobsCount} ${totalJobsCount === 1 ? "job" : "jobs"} matched to your resume`
+                : `${totalJobsCount} ${totalJobsCount === 1 ? "job" : "jobs"} match your current criteria`}
             </p>
           </div>
+
+          {isRecommendedMode && (
+            <Button
+              variant="outline"
+              onClick={() => {
+                setIsRecommendedMode(false);
+                setRecomError(null);
+                setPage(1);
+              }}
+              className="rounded-xl font-bold text-xs sm:text-sm self-start md:self-auto cursor-pointer"
+            >
+              ← Back to All Jobs
+            </Button>
+          )}
         </div>
 
-        {/* Global Search Bar & Mobile Filters trigger */}
-        <div className="flex gap-4">
-          <div className="relative flex-1">
-            <HugeiconsIcon
-              icon={Search01Icon}
-              className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400 dark:text-slate-500 h-5 w-5"
-            />
-            <input
-              type="text"
-              placeholder="Search jobs, roles, or companies..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full h-12 pl-12 pr-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 text-gray-900 dark:text-white rounded-2xl shadow-xs focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none text-sm font-medium transition-all"
-            />
+        {/* Search Bar & Recommendation Action Box + Mobile Filters trigger */}
+        <div className="flex flex-col sm:flex-row gap-4 items-stretch">
+          <div className="flex-1 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs transition-all focus-within:border-blue-500 focus-within:ring-1 focus-within:ring-blue-500 overflow-hidden">
+            {/* Top Search Input */}
+            <div className="relative flex items-center px-4 py-3">
+              <HugeiconsIcon
+                icon={Search01Icon}
+                className="text-gray-400 dark:text-slate-500 h-5 w-5 mr-3 shrink-0"
+              />
+              <input
+                type="text"
+                placeholder="Search jobs, roles, or companies... (e.g. Remote React jobs in Ahmedabad)"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full bg-transparent border-none text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-500 outline-none text-sm font-medium"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-slate-300 rounded-full cursor-pointer transition-colors"
+                  aria-label="Clear search query"
+                >
+                  <HugeiconsIcon icon={Cancel01Icon} size={16} />
+                </button>
+              )}
+            </div>
+
+            {/* Subtle Divider */}
+            <div className="border-t border-gray-100 dark:border-slate-800/80" />
+
+            {/* Bottom Recommendation Action Row */}
+            <div className="px-4 py-2.5 bg-gray-50/50 dark:bg-slate-900/50 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <HugeiconsIcon
+                  icon={SparklesIcon}
+                  size={18}
+                  className="text-teal-600 dark:text-teal-400 shrink-0"
+                />
+                <span className="text-sm font-bold text-gray-800 dark:text-slate-200">
+                  Recommended for you
+                </span>
+                <TooltipProvider delay={100}>
+                  <Tooltip>
+                    <TooltipTrigger
+                      type="button"
+                      className="text-gray-400 hover:text-gray-600 dark:text-slate-500 dark:hover:text-slate-300 transition-colors p-0.5 rounded-full cursor-help inline-flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+                      aria-label="Information about recommendations"
+                      title="These jobs are matched to the skills and experience in your uploaded resume."
+                    >
+                      <HugeiconsIcon icon={InformationCircleIcon} size={16} />
+                    </TooltipTrigger>
+                    <TooltipContent
+                      side="top"
+                      align="center"
+                      className="bg-gray-900 text-white dark:bg-slate-800 dark:text-slate-100 text-xs px-3 py-2 rounded-xl shadow-lg max-w-xs"
+                    >
+                      These jobs are matched to the skills and experience in your uploaded resume.
+                    </TooltipContent>
+                  </Tooltip>
+                </TooltipProvider>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {isRecommendedMode && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setIsRecommendedMode(false);
+                      setRecomError(null);
+                      setPage(1);
+                    }}
+                    className="text-xs text-gray-500 hover:text-gray-700 dark:text-slate-400 dark:hover:text-slate-200 h-8 px-2.5 rounded-lg font-medium cursor-pointer"
+                  >
+                    View all
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  onClick={handleExploreRecommendations}
+                  disabled={recomLoading}
+                  className={cn(
+                    "h-8 sm:h-9 px-4 sm:px-5 rounded-xl font-bold text-xs sm:text-sm transition-all shadow-xs cursor-pointer flex items-center gap-2",
+                    isRecommendedMode
+                      ? "bg-teal-700 hover:bg-teal-800 text-white"
+                      : "bg-teal-600 hover:bg-teal-700 text-white hover:shadow-teal-600/20"
+                  )}
+                >
+                  {recomLoading ? (
+                    <>
+                      <span className="inline-block w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                      <span>Matching...</span>
+                    </>
+                  ) : isRecommendedMode ? (
+                    <span>Refresh</span>
+                  ) : (
+                    <span>Explore</span>
+                  )}
+                </Button>
+              </div>
+            </div>
           </div>
 
           <Sheet>
             <SheetTrigger render={<Button
-              className="lg:hidden h-12 px-6 bg-gray-900 dark:bg-white text-white dark:text-slate-900 hover:bg-gray-800 dark:hover:bg-slate-100 rounded-2xl font-bold flex items-center gap-2 group transition-all shrink-0 cursor-pointer"
+              className="lg:hidden h-12 sm:h-auto px-6 bg-gray-900 dark:bg-white text-white dark:text-slate-900 hover:bg-gray-800 dark:hover:bg-slate-100 rounded-2xl font-bold flex items-center justify-center gap-2 group transition-all shrink-0 cursor-pointer"
             >
               <HugeiconsIcon icon={FilterIcon} size={20} className="group-hover:rotate-12 transition-transform" />
               Filters
@@ -309,6 +544,22 @@ const JobsListingContent = () => {
                 <span className="text-xs font-bold text-gray-400 dark:text-slate-500 uppercase tracking-wider mr-2 select-none">
                   Active Filters:
                 </span>
+                {isRecommendedMode && (
+                  <Badge className="h-8 px-3 flex items-center gap-1.5 bg-teal-50 dark:bg-teal-950/30 text-teal-700 dark:text-teal-300 border border-teal-200/60 dark:border-teal-800/40 rounded-xl">
+                    <HugeiconsIcon icon={SparklesIcon} size={12} />
+                    <span className="font-semibold text-xs">Recommended for you</span>
+                    <button
+                      onClick={() => {
+                        setIsRecommendedMode(false);
+                        setRecomError(null);
+                      }}
+                      className="p-0.5 hover:bg-teal-200 dark:hover:bg-teal-900/40 rounded-full transition-colors cursor-pointer"
+                      aria-label="Remove recommendation filter"
+                    >
+                      <HugeiconsIcon icon={Cancel01Icon} size={12} />
+                    </button>
+                  </Badge>
+                )}
                 {searchQuery && (
                   <Badge className="h-8 px-3 flex items-center gap-1.5 bg-blue-50 dark:bg-blue-950/20 text-blue-600 dark:text-blue-400 border border-blue-100/50 dark:border-blue-900/30 rounded-xl hover:bg-blue-100 transition-colors">
                     <span className="font-semibold text-xs">{searchQuery}</span>
@@ -375,18 +626,79 @@ const JobsListingContent = () => {
                 )}
                 <button
                   onClick={clearAllFilters}
-                  className="text-xs font-bold text-gray-500 hover:text-red-505 px-3 py-1 cursor-pointer transition-colors ml-auto hover:text-red-550"
+                  className="text-xs font-bold text-gray-500 hover:text-red-500 px-3 py-1 cursor-pointer transition-colors ml-auto"
                 >
                   Clear All
                 </button>
               </div>
             )}
 
-            {/* Grid of Job Cards */}
-            {loading ? (
+            {/* Grid of Job Cards, Loading State, or Error/Empty States */}
+            {loading || recomLoading ? (
               <div className="flex flex-col items-center justify-center min-h-[40vh] space-y-4">
-                <Loader size={48} className="text-blue-600" />
-                <p className="text-gray-550 font-semibold animate-pulse text-sm">Searching for open positions...</p>
+                <Loader size={48} className={isRecommendedMode ? "text-teal-600" : "text-blue-600"} />
+                <p className="text-gray-550 dark:text-slate-400 font-semibold animate-pulse text-sm">
+                  {recomLoading
+                    ? "Matching jobs to your resume skills and experience..."
+                    : "Searching for open positions..."}
+                </p>
+              </div>
+            ) : isRecommendedMode && recomError ? (
+              <div className="flex flex-col items-center justify-center py-16 px-6 text-center space-y-5 bg-white dark:bg-slate-900 rounded-3xl border border-gray-150 dark:border-slate-800 shadow-sm animate-in fade-in duration-300">
+                <div className={cn(
+                  "w-16 h-16 rounded-2xl flex items-center justify-center",
+                  recomError.type === "no_resume" || recomError.type === "no_embedding"
+                    ? "bg-amber-50 dark:bg-amber-950/30 text-amber-600 dark:text-amber-400"
+                    : "bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400"
+                )}>
+                  {recomError.type === "no_resume" ? (
+                    <HugeiconsIcon icon={File01Icon} size={32} />
+                  ) : recomError.type === "no_embedding" ? (
+                    <HugeiconsIcon icon={SparklesIcon} size={32} />
+                  ) : (
+                    <HugeiconsIcon icon={HelpCircleIcon} size={32} />
+                  )}
+                </div>
+
+                <div className="space-y-2 max-w-md">
+                  <h2 className="text-2xl font-bold text-gray-900 dark:text-white">
+                    {recomError.type === "no_resume"
+                      ? "Resume Required"
+                      : recomError.type === "no_embedding"
+                      ? "Resume Analysis Needed"
+                      : "Unable to Load Recommendations"}
+                  </h2>
+                  <p className="text-gray-500 dark:text-slate-400 text-sm leading-relaxed">
+                    {recomError.message}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                  {recomError.type === "no_resume" || recomError.type === "no_embedding" ? (
+                    <Link href="/profile">
+                      <Button className="bg-blue-600 hover:bg-blue-700 text-white font-bold px-6 h-11 rounded-xl cursor-pointer shadow-sm">
+                        Go to Profile to Upload Resume
+                      </Button>
+                    </Link>
+                  ) : (
+                    <Button
+                      onClick={handleExploreRecommendations}
+                      className="bg-teal-600 hover:bg-teal-700 text-white font-bold px-6 h-11 rounded-xl cursor-pointer shadow-sm"
+                    >
+                      Retry Recommendations
+                    </Button>
+                  )}
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      setIsRecommendedMode(false);
+                      setRecomError(null);
+                    }}
+                    className="border-gray-200 dark:border-slate-800 text-gray-700 dark:text-slate-300 hover:bg-gray-50 dark:hover:bg-slate-800 font-bold px-5 h-11 rounded-xl cursor-pointer"
+                  >
+                    Browse All Jobs
+                  </Button>
+                </div>
               </div>
             ) : paginatedJobs.length > 0 ? (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-2 xl:grid-cols-3 gap-6 pb-6">
@@ -398,22 +710,40 @@ const JobsListingContent = () => {
             ) : (
               <div className="flex flex-col items-center justify-center py-20 text-center space-y-6 bg-white dark:bg-slate-900 rounded-3xl border-2 border-dashed border-gray-100 dark:border-slate-800">
                 <div className="w-24 h-24 bg-gray-50 dark:bg-slate-950 rounded-3xl flex items-center justify-center text-gray-300 dark:text-slate-650">
-                  <HugeiconsIcon icon={HelpCircleIcon} size={48} />
+                  <HugeiconsIcon icon={isRecommendedMode ? SparklesIcon : HelpCircleIcon} size={48} />
                 </div>
                 <div className="space-y-2">
-                  <h2 className="text-2xl font-bold text-gray-900 dark:text-white">No jobs found</h2>
+                  <h2 className="text-2xl font-bold text-gray-900 dark:text-white">
+                    {isRecommendedMode ? "No matching recommendations found" : "No jobs found"}
+                  </h2>
                   <p className="text-gray-500 dark:text-slate-400 max-w-sm text-xs/relaxed">
-                    We couldn't find any jobs matching your current criteria. Adjust your search or filters.
+                    {isRecommendedMode
+                      ? "We couldn't find any active jobs matching your resume and current filters. Try resetting filters or browsing all jobs."
+                      : "We couldn't find any jobs matching your current criteria. Adjust your search or filters."}
                   </p>
                 </div>
-                {hasActiveFilters && (
-                  <Button
-                    onClick={clearAllFilters}
-                    className="bg-blue-600 hover:bg-blue-700 text-white px-8 rounded-xl h-12 font-bold cursor-pointer transition-all"
-                  >
-                    Reset All Filters
-                  </Button>
-                )}
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  {hasActiveFilters && (
+                    <Button
+                      onClick={clearAllFilters}
+                      className="bg-blue-600 hover:bg-blue-700 text-white px-8 rounded-xl h-12 font-bold cursor-pointer transition-all"
+                    >
+                      Reset All Filters
+                    </Button>
+                  )}
+                  {isRecommendedMode && (
+                    <Button
+                      variant="outline"
+                      onClick={() => {
+                        setIsRecommendedMode(false);
+                        setRecomError(null);
+                      }}
+                      className="px-6 rounded-xl h-12 font-bold cursor-pointer transition-all"
+                    >
+                      Browse All Jobs
+                    </Button>
+                  )}
+                </div>
               </div>
             )}
 
